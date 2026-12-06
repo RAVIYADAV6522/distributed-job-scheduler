@@ -29,15 +29,12 @@ log = logging.getLogger("worker")
 
 
 def default_worker_id() -> str:
-    """Prefer the compose container name (e.g. jobsched-worker-2) so the id in
-    the API matches what you pass to `docker kill`; fall back to hostname."""
+    """In Docker the hostname is the short container id, so the worker_id shown
+    by GET /jobs/{id} can be passed straight to `docker kill`. Outside Docker
+    the pid is appended so several local workers stay distinct."""
     host = socket.gethostname()
-    try:
-        name = socket.gethostbyaddr(socket.gethostbyname(host))[0].split(".")[0]
-        if name and name != "localhost":
-            return name
-    except OSError:
-        pass
+    if os.path.exists("/.dockerenv"):
+        return host
     return f"{host}-{os.getpid()}"
 
 

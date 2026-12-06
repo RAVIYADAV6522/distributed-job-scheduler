@@ -1,0 +1,100 @@
+name: jobsched
+
+x-app-env: &app-env
+  MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+  MONGO_DB: ${MONGO_DB:-jobsched}
+  LEASE_SECONDS: ${LEASE_SECONDS:-30}
+  HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-10}
+  BACKOFF_BASE_SECONDS: ${BACKOFF_BASE_SECONDS:-2}
+  BACKOFF_CAP_SECONDS: ${BACKOFF_CAP_SECONDS:-300}
+  BACKOFF_JITTER_MIN: ${BACKOFF_JITTER_MIN:-0.5}
+  POLL_MIN_SECONDS: ${POLL_MIN_SECONDS:-0.2}
+  POLL_MAX_SECONDS: ${POLL_MAX_SECONDS:-1.0}
+  SHUTDOWN_GRACE_SECONDS: ${SHUTDOWN_GRACE_SECONDS:-20}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-build: &app-build
+  context: .
+  target: runtime
+
+services:
+  mongo:
+    image: mongo:7.0
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    volumes:
+      - mongo_data:/data/db
+    ports:
+      - "127.0.0.1:27017:27017"
+    healthcheck:
+      # Initiates the single-node replica set on first boot, then reports
+      # healthy only once this node is a writable primary.
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status() } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}) }; quit(db.hello().isWritablePrimary ? 0 : 1)"
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+    restart: unless-stopped
+
+  seed:
+    build: *app-build
+    command: ["python", "-m", "app.seed"]
+    environment:
+      <<: *app-env
+      SEED_TENANTS: ${SEED_TENANTS:-alpha:1:demo-key-alpha-change-me,beta:1:demo-key-beta-change-me,gamma:3:demo-key-gamma-change-me}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: *app-build
+    environment: *app-env
+    ports:
+      - "8000:8000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=3).status == 200 else 1)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  worker:
+    build: *app-build
+    command: ["python", "-m", "app.worker"]
+    environment: *app-env
+    deploy:
+      replicas: ${WORKER_COUNT:-3}
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    depends_on:
+      mongo:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  tests:
+    build:
+      context: .
+      target: test
+    profiles: ["test"]
+    environment:
+      MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+      MONGO_DB: jobsched_test
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+volumes:
+  mongo_data:

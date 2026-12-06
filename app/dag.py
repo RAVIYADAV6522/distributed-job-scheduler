@@ -109,7 +109,8 @@ async def _resolve_parent_for_children(
         unblock.update(child_filter)
     await db.jobs.update_many(
         unblock,
-        {"$set": {"status": "pending"}, "$currentDate": {"updated_at": True}},
+        # unblock_count is an audit counter: tests assert it is exactly 1.
+        {"$set": {"status": "pending"}, "$inc": {"unblock_count": 1}, "$currentDate": {"updated_at": True}},
         session=session,
     )
 

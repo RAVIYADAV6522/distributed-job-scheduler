@@ -58,9 +58,11 @@ async def db_now(db: Db) -> datetime:
     """Current time according to the MongoDB server. Used wherever Python code
     needs 'now' (e.g. cron tick math). Lease logic goes further and uses $$NOW
     inside the update itself, so no round trip is needed there."""
-    res = await db.command("hello")
+    # Database.command() ignores the client's tz_aware setting unless the
+    # codec options are passed explicitly; without this we got naive datetimes.
+    res = await db.command("hello", codec_options=db.codec_options)
     now = res["localTime"]
-    assert isinstance(now, datetime)
+    assert isinstance(now, datetime) and now.tzinfo is not None
     return now
 
 

@@ -26,6 +26,7 @@ from app.logging_setup import setup_logging
 from app.queue import CancelRequested, Lease, LeaseLost
 
 log = logging.getLogger("worker")
+UNWIND_TIMEOUT = 5.0
 
 
 def default_worker_id() -> str:
@@ -54,6 +55,7 @@ class Worker:
         self.run_cron = run_cron
         self.stopping = asyncio.Event()
         self.current: Lease | None = None
+        self.wedged = False
 
     def request_stop(self) -> None:
         if not self.stopping.is_set():
@@ -103,8 +105,12 @@ class Worker:
             await asyncio.wait_for(self.stopping.wait(), timeout=seconds)
 
     async def _cron_loop(self) -> None:
+        """Background timer, independent of job execution: fires cron ticks and
+        reaps expired leases, so a dead peer's job is recovered (to pending or
+        the DLQ) even while this worker is busy with a long job."""
         while True:
             try:
+                await queue.reap_expired(self.db, self.settings)
                 await cron.run_due_schedules(self.db)
             except PyMongoError as exc:
                 log.warning("cron loop db error: %r", exc)
@@ -140,7 +146,15 @@ class Worker:
                 state["timeout"] = True
                 task.cancel()
             if not task.done():
-                await asyncio.wait({task})  # let the cancelled handler unwind
+                # Let the cancelled handler unwind, but never wait forever: a
+                # handler that swallows cancellation or blocks would wedge the
+                # worker. Its lease simply expires; we exit so Docker restarts us.
+                await asyncio.wait({task}, timeout=UNWIND_TIMEOUT)
+                if not task.done():
+                    log.error("handler ignored cancellation; restarting worker", extra=self._ctx(lease))
+                    self.wedged = True
+                    self.request_stop()
+                    return "wedged"
         finally:
             for t in (hb, watch):
                 t.cancel()
@@ -253,6 +267,8 @@ async def amain() -> None:
         await worker.run()
     finally:
         await client.close()
+    if worker.wedged:
+        os._exit(1)  # a stuck handler thread/task cannot be joined; let Docker restart us
 
 
 if __name__ == "__main__":

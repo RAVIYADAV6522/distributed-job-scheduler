@@ -132,3 +132,26 @@ def test_clock_skew_lease_code_never_reads_local_wall_clock():
     for name in ("queue.py", "fairness.py", "worker.py", "dag.py"):
         src = (root / name).read_text()
         assert not banned.search(src), f"{name} reads the local wall clock"
+
+
+async def test_expired_lease_is_reaped_by_background_timer_even_while_worker_is_busy(db, settings):
+    """The reaper also runs on the worker's background timer, so a dead peer's
+    job is recovered without waiting for this worker to finish its own job."""
+    import asyncio
+
+    from app.worker import Worker
+
+    [jid] = await insert_jobs(db, "A", 1)
+    await claim(db, settings, "dead-peer")  # claimed, then the peer "dies"
+    w = Worker(db, settings, worker_id="busy", run_cron=True)
+    timer = asyncio.create_task(w._cron_loop())  # only the timer runs; no claim loop
+    try:
+        await wait_for(lambda: _status_pending(db, jid), timeout=10, msg="timer reaped the lease")
+    finally:
+        timer.cancel()
+    doc = await job(db, jid)
+    assert doc["errors"][-1]["kind"] == "lease_expired" and doc["errors"][-1]["worker_id"] == "dead-peer"
+
+
+async def _status_pending(db, jid):
+    return (await job(db, jid))["status"] == "pending"

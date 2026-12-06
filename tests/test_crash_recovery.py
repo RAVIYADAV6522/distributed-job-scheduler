@@ -89,6 +89,7 @@ async def test_sigterm_worker_gives_lease_back_when_job_outlives_grace(api, db, 
     assert p.wait(timeout=10) == 0
     doc = await job(db, jid)
     assert doc["status"] == "pending" and doc["errors"][-1]["kind"] == "released"
+    assert doc["attempts"] == 0  # interrupted by us, so the attempt is handed back
 
 
 async def _running(db, jid):

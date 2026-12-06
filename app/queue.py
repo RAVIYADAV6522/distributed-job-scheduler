@@ -57,7 +57,7 @@ class Lease:
     lease_until: datetime
 
     @classmethod
-    def from_doc(cls, doc: dict[str, Any]) -> "Lease":
+    def from_doc(cls, doc: dict[str, Any]) -> Lease:
         return cls(
             job_id=doc["_id"],
             token=int(doc["fence"]),
@@ -258,16 +258,20 @@ async def finalize_cancel(db: Db, lease: Lease) -> bool:
 
 
 async def release(db: Db, lease: Lease, worker_id: str) -> None:
-    """Give the lease back on shutdown: job is immediately claimable again.
-    The attempt is still counted (every claim is an attempt), which also
-    stops a job that always outlives the shutdown grace from looping forever."""
+    """Give the lease back on shutdown ("cleanly"): the job is immediately
+    claimable again, with no backoff, and the attempt is handed back because
+    the run was interrupted by us, not failed by the job. The release is still
+    recorded in the error history. (A job that outlives every shutdown grace
+    could cycle on repeated deploys; the timeout_seconds limit still bounds
+    each run.)"""
     entry = _error_entry(worker_id, lease.attempt, "lease released on worker shutdown", "released")
     doc = await db.jobs.find_one_and_update(
         _owned_filter(lease),
         [
             {
                 "$set": {
-                    "status": {"$cond": [{"$gte": ["$attempts", "$max_attempts"]}, "dead", "pending"]},
+                    "status": "pending",
+                    "attempts": {"$max": [{"$subtract": ["$attempts", 1]}, 0]},
                     "run_at": "$$NOW",
                     "lease_until": None,
                     "updated_at": "$$NOW",
@@ -275,20 +279,13 @@ async def release(db: Db, lease: Lease, worker_id: str) -> None:
                 }
             }
         ],
-        projection={"status": 1},
-        return_document=ReturnDocument.AFTER,
+        projection={"_id": 1},
     )
     if doc is None:
         try:
             await _raise_lost(db, lease)
         except CancelRequested:
             await finalize_cancel(db, lease)
-        return
-    if doc["status"] == "dead":
-        async def txn(s: AsyncClientSession) -> None:
-            await dag.on_parent_failed(db, lease.job_id, s)
-
-        await in_transaction(db.client, txn)
 
 
 # ---------------------------------------------------------------- lease expiry

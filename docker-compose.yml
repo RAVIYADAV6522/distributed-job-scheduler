@@ -4,7 +4,7 @@ x-app-env: &app-env
   MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
   MONGO_DB: ${MONGO_DB:-jobsched}
   LEASE_SECONDS: ${LEASE_SECONDS:-30}
-  HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-10}
+  HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-}  # empty -> LEASE_SECONDS / 3
   BACKOFF_BASE_SECONDS: ${BACKOFF_BASE_SECONDS:-2}
   BACKOFF_CAP_SECONDS: ${BACKOFF_CAP_SECONDS:-300}
   BACKOFF_JITTER_MIN: ${BACKOFF_JITTER_MIN:-0.5}
@@ -23,8 +23,6 @@ services:
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     volumes:
       - mongo_data:/data/db
-    ports:
-      - "127.0.0.1:27017:27017"
     healthcheck:
       # Initiates the single-node replica set on first boot, then reports
       # healthy only once this node is a writable primary.
@@ -49,7 +47,7 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
-    restart: "no"
+    restart: on-failure
 
   api:
     build: *app-build

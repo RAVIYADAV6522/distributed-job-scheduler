@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore")
+    model_config = SettingsConfigDict(extra="ignore", env_ignore_empty=True)
 
     mongo_uri: str = "mongodb://localhost:27017/?replicaSet=rs0"
     mongo_db: str = "jobsched"
@@ -43,7 +43,7 @@ class Settings(BaseSettings):
     max_schedules_per_tenant: int = 50
 
     @model_validator(mode="after")
-    def _derive(self) -> "Settings":
+    def _derive(self) -> Settings:
         if self.heartbeat_seconds is None:
             self.heartbeat_seconds = self.lease_seconds / 3
         if self.heartbeat_seconds >= self.lease_seconds:

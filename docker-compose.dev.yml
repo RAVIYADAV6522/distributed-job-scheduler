@@ -1,0 +1,7 @@
+# Optional: publish MongoDB on the host for running pytest outside Docker.
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# Not part of the default stack so a local mongod on 27017 cannot block `docker compose up`.
+services:
+  mongo:
+    ports:
+      - "127.0.0.1:${MONGO_HOST_PORT:-27017}:27017"

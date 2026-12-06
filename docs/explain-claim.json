@@ -1,0 +1,60 @@
+{
+  "winningPlan": {
+    "stage": "LIMIT",
+    "limitAmount": 1,
+    "inputStage": {
+      "stage": "FETCH",
+      "filter": {
+        "$expr": {
+          "$lte": [
+            "$run_at",
+            {
+              "$const": "2026-12-06 04:11:35.050000"
+            }
+          ]
+        }
+      },
+      "inputStage": {
+        "stage": "IXSCAN",
+        "keyPattern": {
+          "tenant_id": 1,
+          "status": 1,
+          "priority": -1,
+          "run_at": 1
+        },
+        "indexName": "claim_order",
+        "isMultiKey": false,
+        "multiKeyPaths": {
+          "tenant_id": [],
+          "status": [],
+          "priority": [],
+          "run_at": []
+        },
+        "isUnique": false,
+        "isSparse": false,
+        "isPartial": false,
+        "indexVersion": 2,
+        "direction": "forward",
+        "indexBounds": {
+          "tenant_id": [
+            "[\"A\", \"A\"]"
+          ],
+          "status": [
+            "[\"pending\", \"pending\"]"
+          ],
+          "priority": [
+            "[MaxKey, MinKey]"
+          ],
+          "run_at": [
+            "[MinKey, new Date(1796530295050)]"
+          ]
+        }
+      }
+    }
+  },
+  "nReturned": 1,
+  "totalKeysExamined": 1,
+  "totalDocsExamined": 1,
+  "executionTimeMillis": 0,
+  "collectionSize": 20000
+}

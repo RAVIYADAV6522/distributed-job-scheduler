@@ -144,7 +144,8 @@ async def claim_next(db: Db, settings: Settings, worker_id: str) -> Lease | None
     for t in tenants:
         doc = await claim_for_tenant(db, t["_id"], worker_id, settings.lease_ms)
         if doc is not None:
-            await fairness.charge(db, t["_id"], float(t["weight"]), vclock)
+            start_seen = max(float(t.get("vtime", 0.0)), vclock)
+            await fairness.charge(db, t["_id"], float(t["weight"]), vclock, start_seen)
             return Lease.from_doc(doc)
     return None
 

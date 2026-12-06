@@ -14,3 +14,15 @@
 4. **Worker id via reverse DNS** returned the container hostname anyway (from /etc/hosts),
    so the "nice name" code was dead weight. Replaced with hostname (= short container id,
    which `docker kill` accepts directly).
+5. **`Worker._write(lease, kind, ...)` parameter clash.** The positional parameter `kind`
+   collided with the `kind="timeout"` keyword forwarded to `queue.fail()`, so every timed-out
+   job raised `TypeError` in the worker loop instead of being recorded. Caught by
+   `test_timeout_counts_as_failure`. Fix: rename the parameter to `op`.
+6. **SFQ virtual clock overshoot under concurrency (algorithm bug).** `charge()` advanced the
+   global `vclock` with the tenant's atomically-read "before" vtime. When 3 workers picked
+   the same tenant at once, the starts were t, t+1/w, t+2/w; vclock jumped past tenants that
+   were still backlogged, and the no-banked-credit clamp then pushed them forward. With 3
+   concurrent claimers, weights 1/1/3 gave 25/22/53% (C 7 points under). The single-worker
+   test passed, so only the concurrent variant exposed it. Fix: advance vclock with the start
+   tag from the pick snapshot (the minimum over all tenants at pick time), so vclock can never
+   pass a backlogged tenant. After the fix: 5/5 repeated runs within tolerance.

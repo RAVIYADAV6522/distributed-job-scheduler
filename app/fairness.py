@@ -10,7 +10,7 @@ Pick:   among tenants, order by effective start = max(vtime, vclock); the
         from that tenant; if it has nothing ready, try the next one.
 Charge: after a successful claim, atomically
             vtime  <- max(vtime, vclock_seen) + 1/weight
-            vclock <- max(vclock, start)
+            vclock <- max(vclock, start_seen)   (start tag from the pick snapshot)
         Each claim costs one unit of work, so a weight-w tenant's vtime grows
         by 1/w per job -> over time tenants are served in ratio of weights.
 No banked credit: an idle tenant's vtime is clamped up to vclock when it
@@ -20,8 +20,6 @@ No banked credit: an idle tenant's vtime is clamped up to vclock when it
 from __future__ import annotations
 
 from typing import Any
-
-from pymongo import ReturnDocument
 
 from app.db import Db
 
@@ -40,11 +38,22 @@ async def tenant_order(db: Db) -> tuple[list[dict[str, Any]], float]:
     return tenants, vclock
 
 
-async def charge(db: Db, tenant_id: str, weight: float, vclock_seen: float, cost: float = 1.0) -> float:
-    """Advance the tenant's virtual time by cost/weight. One atomic
-    find_one_and_update with a pipeline, so concurrent charges by different
-    workers never lose an increment. Returns the start tag used."""
-    before = await db.tenants.find_one_and_update(
+async def charge(
+    db: Db, tenant_id: str, weight: float, vclock_seen: float, start_seen: float, cost: float = 1.0
+) -> None:
+    """Advance the tenant's virtual time by cost/weight with one atomic
+    pipeline update, so concurrent charges by different workers never lose an
+    increment.
+
+    vclock is advanced to `start_seen` -- the tag this worker saw for the
+    tenant in its *snapshot* when it picked it, which was the smallest tag of
+    all tenants at that moment. Using the snapshot (not the atomically read
+    value) matters under concurrency: if 3 workers pick the same tenant at
+    once, their atomic 'before' values are t, t+1/w, t+2/w; pushing vclock to
+    t+2/w would overshoot tenants that are still backlogged at t and the
+    no-banked-credit clamp would then wrongly push them forward. With the
+    snapshot value vclock never passes any backlogged tenant."""
+    await db.tenants.update_one(
         {"_id": tenant_id},
         [
             {
@@ -58,9 +67,5 @@ async def charge(db: Db, tenant_id: str, weight: float, vclock_seen: float, cost
                 }
             }
         ],
-        projection={"vtime": 1},
-        return_document=ReturnDocument.BEFORE,
     )
-    start = max(float((before or {}).get("vtime", 0.0)), vclock_seen)
-    await db.scheduler_state.update_one({"_id": FAIR_STATE_ID}, {"$max": {"vclock": start}}, upsert=True)
-    return start
+    await db.scheduler_state.update_one({"_id": FAIR_STATE_ID}, {"$max": {"vclock": start_seen}}, upsert=True)

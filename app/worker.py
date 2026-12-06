@@ -203,12 +203,12 @@ class Worker:
             state["release"] = True
             task.cancel()
 
-    async def _write(self, lease: Lease, kind: str, value: Any, **kw: Any) -> str:
+    async def _write(self, lease: Lease, op: str, value: Any, **kw: Any) -> str:
         """Final fenced write with a few retries for transient DB errors. A
         LeaseLost here means a newer owner exists: drop our result."""
         for attempt in range(3):
             try:
-                if kind == "complete":
+                if op == "complete":
                     await queue.complete(self.db, lease, value)
                     log.info("succeeded", extra=self._ctx(lease, outcome="succeeded"))
                     return "succeeded"

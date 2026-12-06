@@ -168,7 +168,7 @@ def _check_same_request(existing: dict[str, Any], req_hash: str) -> dict[str, An
             422,
             "idempotency_key_reused",
             "Idempotency-Key was already used with a different request body",
-            {"job_id": str(existing["_id"])},
+            {"existing_id": str(existing["_id"])},
         )
     return existing
 
@@ -176,10 +176,11 @@ def _check_same_request(existing: dict[str, Any], req_hash: str) -> dict[str, An
 async def create_workflow(
     db: Db, tenant_id: str, body: WorkflowCreate, idempotency_key: str | None
 ) -> tuple[dict[str, Any], bool]:
+    req_hash = _request_hash(body)
     if idempotency_key:
         existing = await db.workflows.find_one({"tenant_id": tenant_id, "idempotency_key": idempotency_key})
         if existing:
-            return existing, False
+            return _check_same_request(existing, req_hash), False
 
     items = {j.key: j for j in body.jobs}
     if len(items) != len(body.jobs):
@@ -216,12 +217,15 @@ async def create_workflow(
         ext_docs = await _lock_parents(db, tenant_id, list(dict.fromkeys(external.values())), s)
         ext_by_id = {d["_id"]: d for d in ext_docs}
         docs = []
-        for key in order:
+        status_of: dict[str, str] = {}
+        for key in order:  # topological: every in-workflow parent is already decided
             job = items[key]
             parents: list[dict[str, Any]] = []
             for dep in job.depends_on:
                 if dep in items:
-                    parents.append({"_id": ids[dep], "status": "pending"})  # new -> unresolved
+                    # A new parent is unresolved (pending/blocked) unless it was itself
+                    # created canceled, in which case this child's policy applies now.
+                    parents.append({"_id": ids[dep], "status": status_of[dep]})
                 else:
                     parents.append(ext_by_id[external[dep]])
             doc = build_job_doc(
@@ -230,6 +234,7 @@ async def create_workflow(
             doc |= initial_dependency_state(parents, job.on_parent_failure)
             if doc["status"] == "canceled":
                 doc["finished_at"] = now
+            status_of[key] = doc["status"]
             docs.append(doc)
         wf: dict[str, Any] = {
             "_id": workflow_id,
@@ -238,7 +243,7 @@ async def create_workflow(
             "created_at": now,
         }
         if idempotency_key:
-            wf["idempotency_key"] = idempotency_key
+            wf |= {"idempotency_key": idempotency_key, "request_hash": req_hash}
         await db.workflows.insert_one(wf, session=s)
         await db.jobs.insert_many(docs, ordered=True, session=s)
         return wf
@@ -249,7 +254,7 @@ async def create_workflow(
         existing = await db.workflows.find_one({"tenant_id": tenant_id, "idempotency_key": idempotency_key})
         if existing is None:  # pragma: no cover
             raise
-        return existing, False
+        return _check_same_request(existing, req_hash), False
 
 
 async def cancel_job(db: Db, tenant_id: str, job_id: ObjectId) -> dict[str, Any]:
@@ -268,20 +273,28 @@ async def cancel_job(db: Db, tenant_id: str, job_id: ObjectId) -> dict[str, Any]
             await dag.on_parent_failed(db, job_id, s)
         return doc
 
-    doc = await in_transaction(db.client, txn)
-    if doc is not None:
-        return doc
-    doc = await db.jobs.find_one_and_update(
-        {"_id": job_id, "tenant_id": tenant_id, "status": "running"},
-        {"$set": {"cancel_requested": True}, "$currentDate": {"updated_at": True}},
-        return_document=ReturnDocument.AFTER,
-    )
-    if doc is not None:
-        return doc
-    doc = await db.jobs.find_one({"_id": job_id, "tenant_id": tenant_id}, {"status": 1})
-    if doc is None:
-        raise not_found()
-    raise ApiError(409, "conflict", f"job already finished with status {doc['status']!r}", {"status": doc["status"]})
+    # The job can move between states while we try (running -> pending on a
+    # retry, pending -> running on a claim), so loop until one transition
+    # applies or the job is really finished. Each step is a conditional update.
+    for _ in range(10):
+        doc = await in_transaction(db.client, txn)
+        if doc is not None:
+            return doc
+        doc = await db.jobs.find_one_and_update(
+            {"_id": job_id, "tenant_id": tenant_id, "status": "running"},
+            {"$set": {"cancel_requested": True}, "$currentDate": {"updated_at": True}},
+            return_document=ReturnDocument.AFTER,
+        )
+        if doc is not None:
+            return doc
+        cur = await db.jobs.find_one({"_id": job_id, "tenant_id": tenant_id}, {"status": 1})
+        if cur is None:
+            raise not_found()
+        if cur["status"] in ("succeeded", "dead", "canceled"):
+            raise ApiError(
+                409, "conflict", f"job already finished with status {cur['status']!r}", {"status": cur["status"]}
+            )
+    raise ApiError(409, "conflict", "job is changing state too quickly to cancel; retry")
 
 
 async def replay_job(db: Db, tenant_id: str, job_id: ObjectId) -> dict[str, Any]:

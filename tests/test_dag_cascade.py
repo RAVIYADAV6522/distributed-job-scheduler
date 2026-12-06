@@ -123,7 +123,7 @@ async def test_parents_finishing_together_unblock_child_exactly_once(api, db, se
     )
     ids = r.json()["jobs"]
     leases = [await claim(db, settings, f"w{i}") for i in range(3)]
-    assert sorted(str(l.job_id) for l in leases) == sorted([ids["p1"], ids["p2"], ids["p3"]])
+    assert sorted(str(lease.job_id) for lease in leases) == sorted([ids["p1"], ids["p2"], ids["p3"]])
 
     # Never early: after 2 of 3 parents the child is still blocked.
     await queue.complete(db, leases[0], "ok")
@@ -242,7 +242,33 @@ async def test_continue_child_not_double_counted_when_failed_parent_is_replayed(
 async def test_new_job_with_already_dead_parent_follows_policy(api, db, settings):
     p = (await api.post("/jobs", json={"type": "echo"}, headers=hdr("A"))).json()["id"]
     await _kill(db, settings, p)
-    mk = lambda pol: api.post("/jobs", json={"type": "echo", "depends_on": [p], "on_parent_failure": pol}, headers=hdr("A"))
+    def mk(pol):
+        return api.post("/jobs", json={"type": "echo", "depends_on": [p], "on_parent_failure": pol}, headers=hdr("A"))
     assert (await mk("cancel")).json()["status"] == "canceled"
     assert (await mk("hold")).json()["status"] == "blocked"
     assert (await mk("continue")).json()["status"] == "pending"
+
+
+@pytest.mark.parametrize("policy,expected", [("cancel", "canceled"), ("continue", "pending"), ("hold", "blocked")])
+async def test_workflow_child_of_job_created_canceled_is_resolved(api, db, settings, policy, expected):
+    """A workflow job that starts out canceled (its external parent is
+    already dead) must propagate to in-workflow children at creation."""
+    dead = (await api.post("/jobs", json={"type": "echo"}, headers=hdr("A"))).json()["id"]
+    await _kill(db, settings, dead)
+    ids = await _wf(
+        api,
+        {"key": "a", "depends_on": [dead]},  # created canceled (default policy cancel)
+        {"key": "b", "depends_on": ["a"], "on_parent_failure": policy},
+    )
+    a, b = await job(db, ids["a"]), await job(db, ids["b"])
+    assert a["status"] == "canceled"
+    assert b["status"] == expected, b
+    if policy == "cancel":
+        assert str(b["canceled_by"]) == ids["a"]
+
+
+async def test_workflow_idempotency_key_reused_with_different_body_is_rejected(api):
+    h = hdr("A", **{"Idempotency-Key": "wf-x"})
+    assert (await api.post("/workflows", json=wf({"key": "a"}), headers=h)).status_code == 201
+    r = await api.post("/workflows", json=wf({"key": "b"}), headers=h)
+    assert r.status_code == 422 and r.json()["error"]["code"] == "idempotency_key_reused"

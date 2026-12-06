@@ -8,6 +8,7 @@ It provides lease-based atomic claiming, fencing tokens against zombie workers, 
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Diagrams, data model, claim, leases/fencing, time, fairness, failure-halfway table, AWS and scaling, **failure and threat note** |
 | [DSA.md](DSA.md) | Index vs heap, big-O, **`explain()` proof**, topological sort and cascade, SFQ with a worked example |
+| [NOT_DONE.md](NOT_DONE.md) | **What has not been done and why**: optional extras, known gaps, security limits, what wasn't tested |
 | [DESIGN_RATIONALE.md](DESIGN_RATIONALE.md) | **Reasoning for every task (commit by commit) and every design decision**, with trade-offs |
 | [DECISIONS.md](DECISIONS.md) | Key decisions, **what the AI got wrong and how it was caught**, how the work was verified |
 
@@ -174,6 +175,8 @@ Job types: `echo` returns its payload. `sleep` takes `{"seconds": N}`. `fail` al
 14. **Job ids** are MongoDB ObjectIds.
 
 ## Known limitations
+
+The full list, with reasons and next steps, is in [NOT_DONE.md](NOT_DONE.md). The short version:
 
 * **Not built (optional extras):** `/metrics`, per-tenant running caps and rate limits (429), job cost, an audit-log API, SSE. JSON structured logs and SIGTERM drain are done.
 * There's **no per-tenant cap on job count or creation rate**, so a tenant can fill the disk.

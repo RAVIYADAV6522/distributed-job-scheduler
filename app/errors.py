@@ -5,12 +5,16 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pymongo.errors import PyMongoError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+
+log = logging.getLogger("api")
 
 
 class ApiError(Exception):
@@ -48,6 +52,22 @@ def install_error_handlers(app: FastAPI) -> None:
         where = ".".join(str(p) for p in first["loc"] if p != "body")
         message = f"{where}: {first['msg']}" if where else str(first["msg"])
         return JSONResponse(status_code=422, content=_body("validation_error", message, details))
+
+    @app.exception_handler(PyMongoError)
+    async def _db_down(_: Request, exc: PyMongoError) -> JSONResponse:
+        # DB briefly unavailable (restart, failover): tell the client to retry
+        # instead of returning a bare 500 in a different format.
+        log.warning("database error: %r", exc)
+        return JSONResponse(
+            status_code=503,
+            headers={"Retry-After": "2"},
+            content=_body("database_unavailable", "database temporarily unavailable; retry shortly"),
+        )
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, exc: Exception) -> JSONResponse:
+        log.exception("unhandled error", exc_info=exc)
+        return JSONResponse(status_code=500, content=_body("internal_error", "internal server error"))
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(_: Request, exc: StarletteHTTPException) -> JSONResponse:

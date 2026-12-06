@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 
+import httpx
 import pytest
 
 from tests.conftest import hdr
 
 
-@pytest.mark.parametrize("round_no", range(5))
+@pytest.mark.parametrize("round_no", range(20))
 async def test_idempotency_same_key_20_concurrent_requests_create_exactly_one_job(api, db, round_no):
     body = {"type": "echo", "payload": {"n": round_no}}
     rs = await asyncio.gather(
@@ -101,3 +102,23 @@ async def test_get_job_shows_parents_and_children(api):
     assert c["parents"] == [p] and c["status"] == "blocked"
     parent = (await api.get(f"/jobs/{p}", headers=hdr("A"))).json()
     assert parent["children"] == [c["id"]]
+
+
+async def test_database_unavailable_returns_503_in_standard_error_format(settings):
+    """Req 4.3 + 7: a DB outage must not leak a bare 500; clients get a
+    retryable 503 in the same error shape."""
+    from pymongo import AsyncMongoClient
+
+    from app.api.main import create_app
+
+    dead = AsyncMongoClient("mongodb://127.0.0.1:1/?directConnection=true", serverSelectionTimeoutMS=300)
+    try:
+        app = create_app(settings, dead["nowhere"])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+            r = await c.get("/jobs", headers=hdr("A"))
+            h = await c.get("/health")
+        assert r.status_code == 503 and r.headers["Retry-After"]
+        assert r.json()["error"]["code"] == "database_unavailable"
+        assert h.status_code == 503 and h.json()["database"] == "down"
+    finally:
+        await dead.close()

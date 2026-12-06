@@ -45,12 +45,12 @@ These keys are demo placeholders, set through `SEED_TENANTS` in `.env`. Only the
 
 ### What starts
 
-* `mongo`: MongoDB 7 as a single-node replica set (needed for transactions). The healthcheck runs `rs.initiate` on first boot by itself. Data lives in the named volume `mongo_data`.
-* `seed`: a one-shot job that creates indexes and demo tenants.
+* `mongo`: MongoDB 7 as a single-node replica set (not published on the host by default) (needed for transactions). The healthcheck runs `rs.initiate` on first boot by itself. Data lives in the named volume `mongo_data`.
+* `seed`: a one-shot job that creates indexes and demo tenants (it restarts on failure).
 * `api`: FastAPI on port **8000**, with a healthcheck on `GET /health`.
 * `worker` × `${WORKER_COUNT:-3}`: separate processes (containers), each with its own id.
 
-The API and workers wait for Mongo to be healthy. They also retry with backoff if Mongo goes away briefly. All containers run as a non-root user on `python:3.12-slim`.
+The API and workers wait for Mongo to be healthy. They also retry with backoff if Mongo goes away briefly; during an outage the API answers `503 database_unavailable` with `Retry-After` (verified by stopping Mongo). All containers run as a non-root user on `python:3.12-slim`.
 
 ### Kill a worker on purpose (crash recovery)
 
@@ -88,9 +88,9 @@ It covers a normal run, a worker SIGKILLed mid-job, a zombie worker frozen with 
 docker compose run --rm --build tests     # or: make test
 ```
 
-This runs **174 tests** against the real MongoDB from compose, in a separate database `jobsched_test`. Nothing is mocked. They take about 60 s. The concurrency tests repeat (20 rounds for claiming, unblock and cron). Waits poll a condition with a timeout instead of using fixed sleeps, and leases and backoff are shortened (lease 1 s, heartbeat 0.3 s, backoff base 0.05 s).
+This runs **195 tests** against the real MongoDB from compose, in a separate database `jobsched_test`. Nothing is mocked. They take about 60 s. The concurrency tests repeat (20 rounds for claiming, unblock and cron). Waits poll a condition with a timeout instead of using fixed sleeps, and leases and backoff are shortened (lease 1 s, heartbeat 0.3 s, backoff base 0.05 s).
 
-To run locally instead, with the compose Mongo running: `pip install -r requirements-dev.txt && pytest` (it defaults to `mongodb://localhost:27017/?directConnection=true`).
+To run locally instead: publish Mongo on the host with `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d`, then `pip install -r requirements-dev.txt && pytest` (it defaults to `mongodb://localhost:27017/?directConnection=true`). Each run uses its own database (`jobsched_test_<pid>`, dropped at the end), so parallel runs don't interfere. The default stack doesn't publish Mongo's port, so a local `mongod` on 27017 can't block `docker compose up`.
 
 | Test file | Requirements proven |
 |---|---|
@@ -147,7 +147,7 @@ Job types: `echo` returns its payload. `sleep` takes `{"seconds": N}`. `fail` al
 | Variable | Default | Meaning |
 |---|---|---|
 | `LEASE_SECONDS` | 30 | Lease length |
-| `HEARTBEAT_SECONDS` | lease / 3 | Heartbeat interval |
+| `HEARTBEAT_SECONDS` | lease / 3 | Heartbeat interval (leave unset to derive it from the lease) |
 | `BACKOFF_BASE_SECONDS` / `BACKOFF_CAP_SECONDS` / `BACKOFF_JITTER_MIN` | 2 / 300 / 0.5 | Delay = min(cap, base·2^(N−1)) · U(jitter_min, 1) |
 | `WORKER_COUNT` | 3 | Worker replicas |
 | `POLL_MIN_SECONDS` / `POLL_MAX_SECONDS` | 0.2 / 1.0 | Random idle pause |
@@ -160,14 +160,14 @@ Job types: `echo` returns its payload. `sleep` takes `{"seconds": N}`. `fail` al
 1. **Default priority is 5** (the middle of 0–9).
 2. **Unknown job types are rejected at creation** (422), not at run time.
 3. **Lease expiry counts as a failed attempt** and goes through the same backoff as a handler error (the brief lists it as a failure). A cancel-requested job whose lease expires ends `canceled`, not retried.
-4. **A SIGTERM lease release still counts the attempt** ("every claim counts as one attempt"). The job is immediately claimable again with no backoff. This also stops a job that always outlives the grace period from looping forever.
+4. **A SIGTERM lease release hands the attempt back.** The run was interrupted by us, not failed by the job, so a deploy never pushes a job to the DLQ. The job is immediately claimable again with no backoff, and the release is still recorded in its error history. Crashes (SIGKILL, freezes) *do* count, so a poison job still ends in the DLQ.
 5. **Cancel of a running job:** once `cancel_requested` is set, *every* later write by that worker is rejected, even one that arrives before its next heartbeat. The worker or the reaper then sets `canceled`.
 6. **A late write after the lease expired is rejected** even if nobody has reclaimed the job yet (`lease_until > $$NOW` is part of the guard).
 7. **Cron catch-up:** if ticks were missed, exactly **one** job is created, for the **most recent** missed tick, and `next_run_at` jumps past now. Re-enabling a disabled schedule doesn't back-fill the disabled period. Cron jobs start immediately at their tick with the template's settings.
 8. **Cascade:** each descendant applies its *own* `on_parent_failure`, and a cancelled job counts as a failed parent for its children. With the default `cancel` everywhere, the whole subtree is cancelled.
 9. **New job whose parent is already dead or canceled:** `cancel` creates it as canceled, `hold` creates it blocked, `continue` creates it pending.
 10. **Replaying a dead parent doesn't revive children the cascade already cancelled.** `hold` children resume when the replayed parent succeeds.
-11. **`Idempotency-Key` reused with a different body gives 422**. The key is scoped per tenant, and keys don't expire.
+11. **`Idempotency-Key` reused with a different body gives 422** (for both `/jobs` and `/workflows`). The key is scoped per tenant, and keys don't expire.
 12. **Cursor pagination** is newest-first by `_id`. A malformed job id answers 404 (same as unknown), not 422.
 13. **Fairness counts one claim as one unit of work**, so a retry is charged again.
 14. **Job ids** are MongoDB ObjectIds.
@@ -176,7 +176,9 @@ Job types: `echo` returns its payload. `sleep` takes `{"seconds": N}`. `fail` al
 
 * **Not built (optional extras):** `/metrics`, per-tenant running caps and rate limits (429), job cost, an audit-log API, SSE. JSON structured logs and SIGTERM drain are done.
 * There's **no per-tenant cap on job count or creation rate**, so a tenant can fill the disk.
-* **Picking a tenant is O(T log T)** per claim (it reads all tenants). That's fine for tens to hundreds of tenants; see DSA.md for the O(log T) design.
+* **Picking a tenant costs about one MongoDB round trip per idle tenant** per claim (idle tenants sort first; see DSA.md §6.3). That's fine for a handful of tenants, but not for hundreds of mostly idle ones; DSA.md gives the O(log T) design.
+* **The per-tenant schedule limit (50)** is checked with count-then-insert, so concurrent `POST /schedules` calls can slightly exceed it.
+* **A handler that ignores cancellation** makes its worker exit after 5 s so Docker restarts it; the job's lease expires and it is retried.
 * Charging fairness is a second atomic write after the claim. A crash in between gives one free job.
 * **Synchronous / CPU-bound handlers** would block the worker's event loop and its heartbeat. The built-in handlers are async.
 * A `hold` child of a *canceled* parent stays blocked forever (only dead jobs can be replayed).

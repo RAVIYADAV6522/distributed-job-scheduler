@@ -157,7 +157,7 @@ The charge is a separate atomic update after the claim. If a worker dies between
 
 | Failure | State left | Recovery |
 |---|---|---|
-| Worker dies mid-job | Job `running` with a lease that is no longer renewed | Any worker's reaper sees `lease_until < $$NOW`, moves it to pending with backoff (or dead), and another worker claims it with token+1. Proven with real SIGKILL in `test_crash_recovery_*`. |
+| Worker dies mid-job | Job `running` with a lease that is no longer renewed | Any worker's reaper sees `lease_until < $$NOW`, moves it to pending with backoff (or dead), and another worker claims it with token+1. The reaper runs before every claim *and* on each worker's 1 s background timer, so it works even if the only surviving worker is busy with a long job. Proven with real SIGKILL in `test_crash_recovery_*`. |
 | API dies after saving a job, before replying | Job exists; the client got a timeout | The client retries with the same `Idempotency-Key` and gets the same job (200, `Idempotent-Replayed: true`). Without a key, the retry creates a second job; that's documented and why the key exists. |
 | Workflow created halfway | Nothing: the workflow doc and all jobs are inserted in **one transaction** | All-or-nothing. A crash before commit leaves no jobs. |
 | Cron loop dies between choosing a tick and creating the job | `next_run_at` still points at the tick (it's advanced *after* the insert) | The next loop on any worker re-runs the tick. The unique index `(schedule_id, scheduled_for)` makes the insert idempotent. If it died after the insert but before advancing, the retry hits DuplicateKey and just advances. |
@@ -168,12 +168,12 @@ The charge is a separate atomic update after the claim. If a worker dies between
 * **Compute.** ECS on Fargate: an API service behind an ALB, and a worker service with its own task definition. EKS only if the company already runs Kubernetes.
 * **Database.** MongoDB Atlas (a dedicated cluster in the same region, with VPC peering or PrivateLink). DocumentDB is *not* a safe drop-in. Its `$$NOW`, pipeline updates and transaction semantics differ, and this design depends on those, so I'd need to test them first.
 * **Secrets.** The Mongo URI goes in AWS Secrets Manager, injected as task env by ECS. Tenant API keys are stored hashed (as now), with a key-rotation endpoint.
-* **Deploys without losing jobs.** ECS sends SIGTERM. The worker stops claiming, finishes its job within `SHUTDOWN_GRACE_SECONDS`, or releases the lease. ECS `stopTimeout` should be at least the grace period. A hard kill is still safe: the lease expires and the job retries (at-least-once).
+* **Deploys without losing jobs.** ECS sends SIGTERM. The worker stops claiming, finishes its job within `SHUTDOWN_GRACE_SECONDS`, or releases the lease and hands the attempt back, so a deploy never dead-letters a job. ECS `stopTimeout` should be at least the grace period. A hard kill is still safe: the lease expires and the job retries (at-least-once).
 * **Autoscaling.** Target tracking on a custom CloudWatch metric, ready jobs per worker. It comes from a tiny metrics task that counts `status:pending, run_at<=now` per tenant every 30 s, plus API p95 latency for the API service.
 * **Monitoring.** JSON logs (`job_id`, `tenant_id`, `worker_id`, `token` on every line) go to CloudWatch Logs or OpenSearch. I'd alarm on DLQ growth, lease-expiry rate, oldest-ready-job age, and claim latency.
 
 **What breaks first at 100×:**
-1. **The fairness hot spot.** Every claim reads all tenants and writes `scheduler_state.vclock`. At 300 workers and 10k tenants that becomes the bottleneck. Fix: keep a `has_ready` flag or count per tenant, plus an index on `(has_ready, vtime)`, so picking a tenant is one indexed `find_one` instead of a scan of all T tenants. Shard vclock per worker group.
+1. **The fairness hot spot.** Every claim reads all tenants, probes each idle tenant with an empty `findAndModify`, and writes `scheduler_state.vclock`. At 300 workers and 10k tenants that becomes the bottleneck. Fix: keep a `has_ready` flag or count per tenant, plus an index on `(has_ready, vtime)`, so picking a tenant is one indexed `find_one` instead of a scan of all T tenants. Shard vclock per worker group.
 2. **Idle polling.** With 300 workers it adds up. Fix: longer idle backoff, or a change stream to wake workers.
 3. **The jobs collection size.** Fix: a TTL index or archive for finished jobs, and shard on `tenant_id` (the claim is already tenant-scoped).
 4. **Transaction conflicts** on very wide fan-in DAGs (500 parents finishing at once). Fix: batch the child decrements.

@@ -26,3 +26,9 @@
    test passed, so only the concurrent variant exposed it. Fix: advance vclock with the start
    tag from the pick snapshot (the minimum over all tenants at pick time), so vclock can never
    pass a backlogged tenant. After the fix: 5/5 repeated runs within tolerance.
+7. **Workflow child of a job created canceled stuck blocked** (found by independent review; reproduced with a test before fixing).
+8. **Bare 500 during a MongoDB outage** (found by stopping Mongo on the live stack); now a 503 in the standard format.
+9. **Compose heartbeat default crash-looped workers** when only `LEASE_SECONDS` was lowered.
+10. **Cancel could return 409 for a job moving running -> pending**; now retries until terminal.
+11. **`ruff --fix` introduced PEP 695 syntax**, breaking the Python 3.11 support the brief allows.
+12. **False test failures from two concurrent pytest runs sharing one database**; now one database per run.

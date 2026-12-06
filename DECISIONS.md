@@ -28,10 +28,31 @@ The full running log is in [docs/ai-corrections-log.md](docs/ai-corrections-log.
 6. **Leftover junk in AI-written tests** (removed before running): a `del ObjectId` inside a test function, which would have raised `UnboundLocalError`; placeholder lines like `sorted(ids, key=lambda k: … and 0)`; and assertions ending in `or True`, which can never fail. Asserts that can't fail are worse than no test, so I reviewed every test file for them.
 7. **`suppress(BaseException)` around awaiting a cancelled handler** would also swallow a cancellation of the worker's own task. Caught in self-review before the first commit. Replaced with `asyncio.wait({task})`.
 
+## Found in the recheck (independent review + live failure tests)
+
+After everything was "done", I ran a second pass: an independent reviewer agent audited the code against the PDF without seeing my conclusions, and I ran live failure tests and static analysis (ruff, mypy). That pass found the following, all now fixed with regression tests unless noted:
+
+8. **A workflow job created already `canceled` left its in-workflow children blocked forever.** Creation passed every in-workflow parent as `"pending"`. A job in a workflow that depends on an existing dead job is created canceled, but its children never heard about it. The independent reviewer found this. Reproduced with a failing test first, then fixed by using each parent's real computed status (they're built in topological order).
+9. **A MongoDB outage returned a bare `Internal Server Error` (500)** instead of the standard error format. Found by stopping Mongo on the live stack. It now returns `503 database_unavailable` with `Retry-After`.
+10. **`LEASE_SECONDS=6 docker compose up` would crash-loop every worker.** Compose defaulted `HEARTBEAT_SECONDS=10`, which the validator rejects because it isn't below the lease. The heartbeat is now derived (lease/3) unless it's set explicitly.
+11. **Cancel could answer 409 "already finished" for a job that wasn't finished,** if it moved from running to pending (a retry) between cancel's steps. The reviewer found this. Cancel now retries until a transition applies or the job is truly terminal.
+12. **The auto-fixer broke Python 3.11 support.** `ruff --fix` rewrote a generic function to PEP 695 syntax (3.12+ only). Caught by the reviewer and confirmed by compiling under 3.11. Reverted, and ruff is now configured to keep 3.11 syntax.
+13. **The DSA write-up understated the fairness cost.** Idle tenants always sort first, so each claim pays one empty `findAndModify` per idle tenant. The docs said "usually one probe". Docs corrected; this is a known limitation, not changed in code.
+14. **Other hardening:**
+    - A SIGTERM release no longer dead-letters a job on its last attempt.
+    - The reaper also runs on a background timer.
+    - A handler that ignores cancellation makes its worker exit and restart instead of hanging.
+    - The workflow `Idempotency-Key` now checks the body.
+    - Seed restarts on failure.
+    - Mongo's host port is no longer published by default, so it can't clash with a local mongod.
+    - Each test run uses its own database. Two concurrent runs (mine and the reviewer's) had wiped each other's data and produced false failures.
+
 ## How the work was checked
 
 * **The claim's index use was verified before writing the queue code** (explain on a throwaway Mongo, 20k docs: 2 keys and 1 doc examined). That check decided the design (`$$NOW` in the filter).
-* **174 automated tests against real MongoDB**, run both locally and with the documented command `docker compose run --rm tests`. Concurrency tests repeat 20 times. Crash recovery uses real worker processes and real `SIGKILL`.
+* **195 automated tests against real MongoDB**, run both locally and with the documented command `docker compose run --rm tests`. Concurrency tests repeat 20 times. Crash recovery uses real worker processes and real `SIGKILL`.
 * **The end-to-end demo ran against the full Docker stack** (`scripts/demo.sh`). A real container was killed with `docker kill -s SIGKILL` and its job finished elsewhere with attempts=2 and token=2. A real container was frozen with `docker pause` and, on `unpause`, logged `write rejected by fencing token … token 1 no longer valid (status=succeeded, current token=2)`.
 * **A static guard test** checks that lease-related modules never call the wall clock.
+* **A second, independent review pass plus live failure tests** (Mongo stopped mid-run, the heartbeat env var, a fresh clone with no `.env`); see "Found in the recheck" above.
+* **Static analysis:** `ruff` and `mypy` (with the pydantic plugin) are clean; config is in `pyproject.toml`.
 * Each step was committed separately; see `git log`.

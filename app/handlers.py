@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import random
-from typing import Any, Awaitable, Callable
+from collections.abc import Callable, Coroutine
+from typing import Any
 
 
 class PermanentError(Exception):
     """Raise from a handler to send the job straight to the DLQ (no retries)."""
 
 
-Handler = Callable[[dict[str, Any]], Awaitable[Any]]
+Handler = Callable[[dict[str, Any]], Coroutine[Any, Any, Any]]
 
 
 async def echo(payload: dict[str, Any]) -> Any:

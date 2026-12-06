@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Any, AsyncIterator, Awaitable, Callable
+from typing import Any
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import httpx
 import pytest
@@ -22,7 +23,9 @@ from app.services import build_job_doc
 from app.worker import Worker
 
 MONGO_URI = os.environ.get("MONGO_URI", "mongodb://localhost:27017/?directConnection=true")
-MONGO_DB = os.environ.get("MONGO_DB", "jobsched_test")
+# Unique database per test run so two runs never wipe each other's data.
+MONGO_DB = f'{os.environ.get("MONGO_DB", "jobsched_test")}_{os.getpid()}'
+
 
 KEYS = {"A": "key-tenant-a", "B": "key-tenant-b", "C": "key-tenant-c"}
 WEIGHTS = {"A": 1.0, "B": 1.0, "C": 3.0}
@@ -44,6 +47,15 @@ def make_settings(**overrides: Any) -> Settings:
     )
     base.update(overrides)
     return Settings(**base)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _drop_test_database():
+    yield
+    from pymongo import MongoClient
+
+    with MongoClient(MONGO_URI, serverSelectionTimeoutMS=3000) as c:
+        c.drop_database(MONGO_DB)
 
 
 @pytest.fixture

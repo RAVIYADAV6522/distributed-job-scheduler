@@ -1,0 +1,13 @@
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "ASYNC", "UP"]
+ignore = ["E501", "B008", "ASYNC109", "UP040", "UP046", "UP047"]  # keep 3.11-compatible syntax

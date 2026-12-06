@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any, Literal
 
 from croniter import croniter
@@ -20,7 +20,7 @@ OnParentFailure = Literal["cancel", "hold", "continue"]
 def _utc(v: datetime | None) -> datetime | None:
     if v is None:
         return None
-    return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v.astimezone(timezone.utc)
+    return v.replace(tzinfo=UTC) if v.tzinfo is None else v.astimezone(UTC)
 
 
 class JobSpec(BaseModel):
@@ -68,7 +68,7 @@ class JobCreate(JobSpec):
         return list(dict.fromkeys(v))
 
     @model_validator(mode="after")
-    def _one_time_field(self) -> "JobCreate":
+    def _one_time_field(self) -> JobCreate:
         if self.run_at is not None and self.delay_seconds is not None:
             raise ValueError("give either run_at or delay_seconds, not both")
         return self

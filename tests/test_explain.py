@@ -49,7 +49,7 @@ async def test_claim_query_uses_index_not_collection_scan(db):
     assert stats["totalDocsExamined"] <= 5 and stats["totalKeysExamined"] <= 50, stats
 
     if os.environ.get("EXPLAIN_OUT"):
-        with open(os.environ["EXPLAIN_OUT"], "w") as f:
+        with open(os.environ["EXPLAIN_OUT"], "w") as f:  # noqa: ASYNC230 - test-only debug output
             json.dump(
                 {
                     "winningPlan": plan,

@@ -8,6 +8,7 @@ It provides lease-based atomic claiming, fencing tokens against zombie workers, 
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Diagrams, data model, claim, leases/fencing, time, fairness, failure-halfway table, AWS and scaling, **failure and threat note** |
 | [DSA.md](DSA.md) | Index vs heap, big-O, **`explain()` proof**, topological sort and cascade, SFQ with a worked example |
+| [DESIGN_RATIONALE.md](DESIGN_RATIONALE.md) | **Reasoning for every task (commit by commit) and every design decision**, with trade-offs |
 | [DECISIONS.md](DECISIONS.md) | Key decisions, **what the AI got wrong and how it was caught**, how the work was verified |
 
 ---

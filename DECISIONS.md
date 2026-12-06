@@ -1,5 +1,7 @@
 # Decision notes
 
+This is the summary. For the reasoning behind every task (commit by commit) and every smaller decision (data model, API, Docker, testing), see [DESIGN_RATIONALE.md](DESIGN_RATIONALE.md).
+
 ## Key technical decisions
 
 | Decision | Why | Alternatives rejected |
